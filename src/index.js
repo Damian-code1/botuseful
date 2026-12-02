@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
 import { config } from './config.js';
 import { commands } from './commands.js';
@@ -41,3 +42,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
 });
 
 client.login(config.token);
+
+// Render (and similar hosts) expect a web service to listen on $PORT.
+if (process.env.PORT) {
+  createServer((_req, res) => {
+    const ok = client.isReady();
+    res.writeHead(ok ? 200 : 503, { 'Content-Type': 'text/plain' });
+    res.end(ok ? 'ok' : 'starting');
+  }).listen(process.env.PORT, () => {
+    console.log(`Health check escuchando en el puerto ${process.env.PORT}`);
+  });
+}

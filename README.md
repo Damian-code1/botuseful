@@ -53,3 +53,11 @@ src/
   deploy.js    # Registro de comandos slash
   config.js    # Lectura y validación del .env
 ```
+
+## Desplegar en Render
+
+1. En Render: **New -> Blueprint** y elige este repositorio (usa `render.yaml`), o crea un **Web Service** con build `npm ci` y start `npm start`.
+2. En **Environment**, añade `DISCORD_TOKEN`, `CLIENT_ID`, `CLIENT_SECRET` y (opcional) `GUILD_ID`. El `.env` no se sube al repositorio.
+3. El bot abre un health check HTTP en `$PORT` (responde `ok` cuando está conectado a Discord), que Render necesita para los Web Services.
+
+> En el plan gratuito, Render apaga el servicio tras ~15 min sin tráfico HTTP. Para tenerlo siempre encendido usa un plan de pago o un servicio externo que haga ping a la URL cada pocos minutos.
