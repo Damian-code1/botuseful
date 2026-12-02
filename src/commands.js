@@ -4,13 +4,10 @@ import {
   MessageFlags,
   SlashCommandBuilder,
 } from 'discord.js';
-import {
-  entersState,
-  getVoiceConnection,
-  joinVoiceChannel,
-  VoiceConnectionStatus,
-} from '@discordjs/voice';
+import { getVoiceConnection } from '@discordjs/voice';
 import { panel } from './ui.js';
+import { currentChannelId, joinChannel, leaveChannel } from './voice.js';
+import { store } from './store.js';
 
 const VOICE_CHANNEL_TYPES = [ChannelType.GuildVoice, ChannelType.GuildStageVoice];
 
@@ -28,32 +25,18 @@ function asEdit(payload) {
   return { ...payload, flags: MessageFlags.IsComponentsV2 };
 }
 
-/** Reconnects on short drops; tears the connection down if it is really gone. */
-function watchConnection(connection) {
-  connection.on(VoiceConnectionStatus.Disconnected, async () => {
-    try {
-      await Promise.race([
-        entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
-        entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
-      ]);
-    } catch {
-      connection.destroy();
-    }
-  });
-}
-
 const join = {
   data: new SlashCommandBuilder()
     .setName('join')
-    .setDescription('Hace que el bot entre a un canal de voz')
+    .setDescription('Hace que el bot entre a un canal de voz y se quede ahí')
     .setContexts(InteractionContextType.Guild)
     .addChannelOption(channelOption('Canal de voz al que entrar')),
 
   async execute(interaction) {
     const channel = interaction.options.getChannel('channel', true, VOICE_CHANNEL_TYPES);
-    const current = getVoiceConnection(interaction.guildId);
+    const previous = currentChannelId(interaction.guildId);
 
-    if (current?.joinConfig.channelId === channel.id) {
+    if (previous === channel.id) {
       return interaction.reply(
         panel('info', 'Ya estoy aquí', `Ya estoy conectado en ${channel}.`),
       );
@@ -71,30 +54,24 @@ const join = {
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    const connection = joinVoiceChannel({
-      channelId: channel.id,
-      guildId: channel.guild.id,
-      adapterCreator: channel.guild.voiceAdapterCreator,
-      selfDeaf: true,
-    });
-
     try {
-      await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
+      await joinChannel(channel);
     } catch (error) {
       console.error('Error al conectar al canal de voz:', error);
-      connection.destroy();
       return interaction.editReply(
         asEdit(panel('error', 'Error de conexión', `No pude conectarme a ${channel}. Inténtalo de nuevo.`)),
       );
     }
 
-    if (connection.listenerCount(VoiceConnectionStatus.Disconnected) === 0) {
-      watchConnection(connection);
-    }
-
-    const moved = current ? ' (me moví desde otro canal)' : '';
+    const moved = previous ? ` (me moví desde <#${previous}>)` : '';
     return interaction.editReply(
-      asEdit(panel('success', 'Conectado', `Entré a ${channel}${moved}.`)),
+      asEdit(
+        panel(
+          'success',
+          'Conectado',
+          `Entré a ${channel}${moved}. Me quedaré aquí aunque no haya nadie, hasta que uses \`/leave\`.`,
+        ),
+      ),
     );
   },
 };
@@ -108,25 +85,27 @@ const leave = {
 
   async execute(interaction) {
     const channel = interaction.options.getChannel('channel', true, VOICE_CHANNEL_TYPES);
-    const connection = getVoiceConnection(interaction.guildId);
+    // The saved channel counts too: the bot may be reconnecting to it right now.
+    const savedChannelId = store.get(interaction.guildId)
+      ?? getVoiceConnection(interaction.guildId)?.joinConfig.channelId;
 
-    if (!connection) {
+    if (!savedChannelId) {
       return interaction.reply(
         panel('error', 'No estoy conectado', 'No estoy en ningún canal de voz de este servidor.'),
       );
     }
 
-    if (connection.joinConfig.channelId !== channel.id) {
+    if (savedChannelId !== channel.id) {
       return interaction.reply(
         panel(
           'error',
           'Canal incorrecto',
-          `No estoy en ${channel}. Ahora mismo estoy en <#${connection.joinConfig.channelId}>.`,
+          `No estoy en ${channel}. Ahora mismo estoy en <#${savedChannelId}>.`,
         ),
       );
     }
 
-    connection.destroy();
+    leaveChannel(interaction.guildId);
     return interaction.reply(panel('success', 'Desconectado', `Salí de ${channel}.`));
   },
 };

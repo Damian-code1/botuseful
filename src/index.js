@@ -4,6 +4,7 @@ import { config } from './config.js';
 import { commands } from './commands.js';
 import { deployCommands } from './deploy.js';
 import { panel } from './ui.js';
+import { restoreChannels } from './voice.js';
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
@@ -16,6 +17,7 @@ client.once(Events.ClientReady, async (readyClient) => {
   } catch (error) {
     console.error('Error registrando comandos:', error);
   }
+  await restoreChannels(readyClient);
 });
 
 // If the bot is invited after it started, register the commands again.
@@ -63,4 +65,14 @@ if (process.env.PORT) {
   }).listen(process.env.PORT, () => {
     console.log(`Health check escuchando en el puerto ${process.env.PORT}`);
   });
+}
+
+// Render's free plan sleeps after ~15 min without inbound HTTP traffic, which would drop
+// the bot from the call. Render sets RENDER_EXTERNAL_URL; ping it every 10 minutes.
+const keepAliveUrl = process.env.RENDER_EXTERNAL_URL;
+if (keepAliveUrl && process.env.KEEP_ALIVE !== 'false') {
+  setInterval(() => {
+    fetch(keepAliveUrl).catch((error) => console.error('Keep-alive falló:', error.message));
+  }, 10 * 60 * 1000);
+  console.log(`Keep-alive activo: ${keepAliveUrl} cada 10 min`);
 }
