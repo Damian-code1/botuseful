@@ -18,6 +18,17 @@ client.once(Events.ClientReady, async (readyClient) => {
   }
 });
 
+// If the bot is invited after it started, register the commands again.
+client.on(Events.GuildCreate, async (guild) => {
+  console.log(`Añadido al servidor ${guild.name} (${guild.id})`);
+  if (config.guildId && guild.id !== config.guildId) return;
+  try {
+    await deployCommands();
+  } catch (error) {
+    console.error('Error registrando comandos:', error);
+  }
+});
+
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand() || !interaction.inCachedGuild()) return;
 
