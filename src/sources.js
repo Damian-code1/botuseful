@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,31 @@ import ffmpeg from '@ffmpeg-installer/ffmpeg';
 import { createAudioResource, StreamType } from '@discordjs/voice';
 
 const pythonPath = fileURLToPath(new URL('../.python', import.meta.url));
+
+// YouTube blocks most cloud IPs ("Sign in to confirm you're not a bot") unless yt-dlp sends
+// an account's cookies (Netscape cookies.txt). Sources, in order: YOUTUBE_COOKIES_FILE,
+// a Render Secret File named youtube-cookies.txt, or YOUTUBE_COOKIES_BASE64.
+function loadYoutubeCookies() {
+  try {
+    const file = [process.env.YOUTUBE_COOKIES_FILE?.trim(), '/etc/secrets/youtube-cookies.txt']
+      .find(path => path && existsSync(path));
+    const base64 = process.env.YOUTUBE_COOKIES_BASE64?.trim();
+    const text = file ? readFileSync(file, 'utf8')
+      : base64 ? Buffer.from(base64, 'base64').toString('utf8') : null;
+    if (!text) return null;
+    if (!/^# (Netscape )?HTTP Cookie File/m.test(text)) {
+      console.warn('Las cookies de YouTube no están en formato Netscape (cookies.txt); se ignoran.');
+      return null;
+    }
+    console.log(`Cookies de YouTube cargadas desde ${file ?? 'YOUTUBE_COOKIES_BASE64'}.`);
+    return text;
+  } catch (error) {
+    console.warn('No pude leer las cookies de YouTube:', error.message);
+    return null;
+  }
+}
+
+const youtubeCookies = loadYoutubeCookies();
 const providers = new Map([
   ['youtube.com', 'YouTube'], ['music.youtube.com', 'YouTube Music'],
   ['m.youtube.com', 'YouTube'], ['youtu.be', 'YouTube'],
@@ -124,6 +149,7 @@ export async function createTrackResource(track, signal) {
   const env = { ...process.env, PYTHONPATH: pythonPath, PYTHONUTF8: '1' };
   delete env.DISCORD_TOKEN;
   delete env.CLIENT_SECRET;
+  delete env.YOUTUBE_COOKIES_BASE64;
   function run(binary, args, stdin, cwd) {
     const child = spawn(binary, args, {
       cwd,
@@ -150,8 +176,15 @@ export async function createTrackResource(track, signal) {
   const removeFragments = () => rm(directory, { recursive: true, force: true, maxRetries: 3 })
     .catch(error => console.warn('No pude limpiar los fragmentos:', error.code));
   try {
+    const cookieArgs = [];
+    if (youtubeCookies && /^ytsearch|^https:\/\/www\.youtube\.com\//.test(source)) {
+      // A private copy: yt-dlp rewrites the jar, and Render secret files are read-only.
+      const cookieFile = join(directory, 'cookies.txt');
+      writeFileSync(cookieFile, youtubeCookies, { mode: 0o600 });
+      cookieArgs.push('--cookies', cookieFile);
+    }
     const media = run(python, [
-      '-m', 'yt_dlp', '--ignore-config', '--no-plugin-dirs', '--no-cache-dir',
+      '-m', 'yt_dlp', '--ignore-config', '--no-plugin-dirs', '--no-cache-dir', ...cookieArgs,
       '--js-runtimes', 'node:' + process.execPath, '--no-playlist', '--playlist-end', '1',
       '--use-extractors', 'default,-generic', '--no-progress', '--quiet', '--no-warnings',
       '--socket-timeout', '12', '--retries', '2', '--extractor-retries', '1',

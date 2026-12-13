@@ -87,3 +87,14 @@ src/
 3. El bot abre un health check HTTP en `$PORT` (responde `ok` cuando está conectado a Discord), que Render necesita para los Web Services.
 
 > En el plan gratuito, Render apaga el servicio tras ~15 min sin tráfico HTTP. Para evitarlo, el bot se hace ping a sí mismo (`RENDER_EXTERNAL_URL`) cada 10 minutos; se desactiva con `KEEP_ALIVE=false`. Un servicio 24/7 consume ~744 de las 750 horas gratis al mes, así que no tengas otro servicio gratis encendido a la vez. Para algo más fiable, usa un plan de pago o un monitor externo (por ejemplo UptimeRobot) que haga ping a la URL.
+
+## YouTube en Render: "Sign in to confirm you're not a bot"
+
+YouTube bloquea las IPs de la mayoría de servidores en la nube. Para que `/play` funcione en Render, dale a yt-dlp las cookies de una cuenta de YouTube (usa una **cuenta secundaria**, no la principal: YouTube puede limitarla).
+
+1. Instala en tu navegador una extensión que exporte cookies en formato **Netscape / cookies.txt** (por ejemplo "Get cookies.txt LOCALLY").
+2. Abre una **ventana de incógnito**, inicia sesión en YouTube con la cuenta secundaria y abre `https://www.youtube.com/robots.txt`.
+3. Exporta las cookies de `youtube.com` con la extensión y **cierra la ventana de incógnito** sin cerrar sesión (si sigues navegando, YouTube rota las cookies y dejan de valer).
+4. En Render: **Environment → Secret Files → Add Secret File**, nombre `youtube-cookies.txt`, pega el contenido y guarda. Render lo monta en `/etc/secrets/youtube-cookies.txt`, y el bot lo usa solo.
+
+Alternativas: `YOUTUBE_COOKIES_FILE` (ruta a un cookies.txt) o `YOUTUBE_COOKIES_BASE64` (el archivo en base64). Al arrancar, el log dice `Cookies de YouTube cargadas desde ...` si las encontró. Las cookies caducan: si vuelve el error, repite el proceso.
