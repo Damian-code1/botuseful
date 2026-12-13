@@ -84,6 +84,30 @@ export async function resolveSource(track, signal) {
   return 'ytsearch1:' + artist + ' ' + title + ' audio';
 }
 
+/** Resolves once the stream has real audio bytes; rejects if it ends empty. */
+function waitForAudio(stream, signal, reason) {
+  return new Promise((resolve, reject) => {
+    const done = error => {
+      stream.off('readable', onReadable);
+      stream.off('end', onEnd);
+      stream.off('error', onEnd);
+      signal.removeEventListener('abort', onAbort);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onReadable = () => {
+      if (stream.readableLength > 0) done();
+      else stream.read(); // At EOF: lets 'end' fire.
+    };
+    const onEnd = () => done(new Error(reason() || 'La fuente no devolvió audio'));
+    const onAbort = () => done(signal.reason);
+    stream.on('readable', onReadable);
+    stream.once('end', onEnd);
+    stream.once('error', onEnd);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 // FFmpeg reads bytes from a pipe and never receives the user's URL.
 export async function createTrackResource(track, signal) {
   const source = await resolveSource(track, signal);
@@ -96,6 +120,7 @@ export async function createTrackResource(track, signal) {
     }
   };
   signal.addEventListener('abort', cleanup, { once: true });
+  let reason = '';
   const env = { ...process.env, PYTHONPATH: pythonPath, PYTHONUTF8: '1' };
   delete env.DISCORD_TOKEN;
   delete env.CLIENT_SECRET;
@@ -112,7 +137,11 @@ export async function createTrackResource(track, signal) {
       cleanup();
     });
     child.stderr.on('data', chunk => {
-      if (!signal.aborted) console.warn(track.provider, String(chunk).trim().slice(0, 300));
+      const text = String(chunk).trim();
+      if (signal.aborted || !text) return;
+      console.warn(track.provider, text.slice(0, 300));
+      // Keep yt-dlp's first error so /play can say why nothing played.
+      reason ||= text.match(/ERROR: (?:\[[^\]]+\] )?(.+)/)?.[1]?.slice(0, 300) ?? '';
     });
     return child;
   }
@@ -137,6 +166,8 @@ export async function createTrackResource(track, signal) {
     encoder.stdin.on('error', cleanup);
     media.stdout.on('error', cleanup);
     media.stdout.pipe(encoder.stdin);
+    // An empty stream still emits 'readable' at its end, which the player treats as Playing.
+    await waitForAudio(encoder.stdout, signal, () => reason);
     return createAudioResource(encoder.stdout, { inputType: StreamType.OggOpus });
   } catch (error) {
     if (!children.length) await removeFragments();

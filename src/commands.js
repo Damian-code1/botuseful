@@ -119,6 +119,14 @@ function musicCommand(name, description) {
     .setContexts(InteractionContextType.Guild);
 }
 
+function explainFailure(error) {
+  const hint = /not a bot|sign in|cookies/i.test(error ?? '')
+    ? 'YouTube está bloqueando la IP del servidor donde corre el bot.'
+    : 'El enlace puede estar restringido o no disponible. Prueba con otro enlace público.';
+  // Only the user who ran /play sees this, so the raw error helps them debug.
+  return error ? `${hint}\n-# ${error.replaceAll('`', "'")}` : hint;
+}
+
 const play = {
   data: musicCommand('play', 'Reproduce una canción o la añade a la cola de tu canal de voz')
     .addStringOption(option => option.setName('link')
@@ -160,7 +168,7 @@ const play = {
     }
     const queue = musicFor(connection);
     if (queue.pending.length >= 30) return reply('info', 'Cola llena', 'Ya hay 30 canciones en espera.');
-    const { position, started } = queue.enqueue(track);
+    const { position, started, entry } = queue.enqueue(track);
     const source = track.id ? `Búsqueda en YouTube a partir de ${track.provider}` : track.provider;
     if (position) {
       await reply('success', 'En cola', `${source} · Posición **${position}** en ${channel}.`);
@@ -170,8 +178,7 @@ const play = {
     if (status === 'cancelled') return reply('info', 'Cancelado', 'Se canceló la reproducción.');
     if (status === 'failed') {
       // Queued tracks may start after Discord expires the interaction.
-      return reply('error', 'No pude reproducir el tema',
-        `${source}. El enlace puede estar restringido o no disponible. Prueba con otro enlace público.`)
+      return reply('error', 'No pude reproducir el tema', `${source}. ${explainFailure(entry.error)}`)
         .catch(error => console.warn('No pude actualizar /play:', error.message));
     }
     return reply('success', 'Reproduciendo', `${source} en ${channel}. Usa \`/skip\` para saltar o \`/stop\` para vaciar la cola.`);

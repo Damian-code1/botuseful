@@ -33,11 +33,13 @@ export class MusicQueue {
 
   enqueue(track) {
     const position = this.current ? this.pending.length + 1 : 0;
+    const entry = { track };
     const started = new Promise(resolve => {
-      this.pending.push({ track, resolve });
+      entry.resolve = resolve;
+      this.pending.push(entry);
       if (!this.current) this.next();
     });
-    return { position, started };
+    return { position, started, entry };
   }
 
   async next() {
@@ -52,6 +54,7 @@ export class MusicQueue {
     } catch (error) {
       if (this.current !== item) return;
       console.error('No se pudo cargar el tema:', error.message);
+      item.error = error.message;
       this.finish('failed');
     }
   }
