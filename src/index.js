@@ -3,6 +3,7 @@ import { Client, Events, GatewayIntentBits } from 'discord.js';
 import { config } from './config.js';
 import { commands } from './commands.js';
 import { deployCommands } from './deploy.js';
+import { handleMusicButton } from './music-commands.js';
 import { panel } from './ui.js';
 import { restoreChannels } from './voice.js';
 
@@ -32,15 +33,23 @@ client.on(Events.GuildCreate, async (guild) => {
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  if (!interaction.isChatInputCommand() || !interaction.inCachedGuild()) return;
+  if (!interaction.inCachedGuild()) return;
 
-  const command = commands.get(interaction.commandName);
-  if (!command) return;
+  let run;
+  if (interaction.isChatInputCommand()) {
+    const command = commands.get(interaction.commandName);
+    if (!command) return;
+    run = () => command.execute(interaction);
+  } else if (interaction.isButton() && interaction.customId.startsWith('music:')) {
+    run = () => handleMusicButton(interaction);
+  } else {
+    return;
+  }
 
   try {
-    await command.execute(interaction);
+    await run();
   } catch (error) {
-    console.error(`Error en /${interaction.commandName}:`, error);
+    console.error(`Error en ${interaction.commandName ? '/' + interaction.commandName : interaction.customId}:`, error);
     const reply = panel('error', 'Algo salió mal', 'Ocurrió un error al ejecutar el comando.');
     try {
       if (interaction.deferred || interaction.replied) {

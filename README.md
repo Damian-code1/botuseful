@@ -1,31 +1,45 @@
 # botuseful
 
-Entra a un canal de voz de Discord y usa `/play link:https://youtu.be/aqz-KE-bpKQ`. Si hay música sonando, el bot añade el tema a la cola del servidor. No necesitas usar `/join` primero.
+Entra a un canal de voz de Discord y usa `/play cancion:never gonna give you up` (o pega un enlace). Si ya hay música sonando, la canción se añade a la cola del servidor. No necesitas usar `/join` primero.
+
+### Comandos
 
 | Comando | Qué hace |
 | --- | --- |
-| `/play link:<URL>` | Reproduce un tema o lo añade al final de la cola. |
-| `/pause` y `/resume` | Pausan y reanudan la música. |
-| `/skip` | Salta el tema actual, incluso durante la carga. |
+| `/play cancion:<enlace o nombre> [siguiente]` | Reproduce o añade a la cola. Acepta enlaces, listas de YouTube o texto para buscar. Con `siguiente:True` la pone la primera de la cola. |
+| `/nowplaying` | Muestra la canción actual con carátula, progreso y botones. |
+| `/queue [pagina]` | Muestra la cola, paginada. |
+| `/skip` · `/skipto posicion` | Salta la canción actual o salta directamente a una posición de la cola. |
+| `/previous` | Vuelve a poner la canción anterior. |
+| `/replay` · `/seek tiempo` | Reinicia la canción o salta a un momento (`1:30`, `90`, `1:02:03`). |
+| `/pause` · `/resume` | Pausa y reanuda. |
+| `/volume [nivel]` | Cambia el volumen de 0 a 200 % (o muestra el actual). |
+| `/loop modo` | Repite la canción actual, toda la cola, o nada. |
+| `/shuffle` · `/clear` | Mezcla la cola o la vacía (sin parar la canción actual). |
+| `/remove posicion` · `/move desde hasta` | Quita o reordena canciones de la cola. |
 | `/stop` | Detiene la música y vacía la cola sin salir del canal. |
-| `/join channel:<canal de voz>` | El bot entra a ese canal de voz (o se mueve a él). |
-| `/leave channel:<canal de voz>` | Vacía la cola y desconecta al bot. |
+| `/join channel` · `/leave channel` | Mete al bot en un canal de voz (o lo mueve) y lo saca. |
+
+Las respuestas son **públicas** (mensajes Components V2 que ve todo el canal). Los avisos de error, como "no estás en el canal de voz", solo los ve quien usó el comando.
+
+### Panel "Reproduciendo ahora"
+
+Cuando empieza una canción, el bot publica en el canal donde se usó `/play` un panel con la carátula, el título, el artista, la barra de progreso, quién la pidió, el volumen, el modo de repetición y la siguiente canción. Tiene botones para pausar/reanudar, saltar, detener, cambiar la repetición y ver la cola. Al empezar la siguiente canción, el panel anterior se borra para no llenar el chat.
 
 ### Enlaces y cola
 
-- Usa enlaces HTTPS públicos individuales de YouTube, YouTube Music, SoundCloud, Bandcamp, Vimeo, Mixcloud, Dailymotion, TikTok o Twitch. La disponibilidad depende del sitio y del servidor donde se ejecuta el bot.
-- Con enlaces de canción de Spotify (`open.spotify.com/track/…`), Apple Music o Deezer, el bot consulta el título y el artista y reproduce el primer resultado de YouTube. Puede ser otra versión. Para elegir una grabación concreta, usa su enlace de YouTube.
-- No se cargan listas completas, archivos privados ni contenido que requiera iniciar sesión. Si falla un tema, la cola avanza al siguiente.
-- Usa un canal de voz normal. Los controles de música requieren estar en el mismo canal que el bot. Si está en otro, puedes moverlo con `/join`.
-- Cada servidor admite 30 temas en espera. La cola se guarda en memoria y se pierde al reiniciar o destruir la conexión.
+- Enlaces HTTPS públicos de YouTube, YouTube Music, SoundCloud, Bandcamp, Vimeo, Mixcloud, Dailymotion, TikTok o Twitch, y listas de YouTube (`youtube.com/playlist?list=…`, hasta 50 canciones).
+- Con texto que no es un enlace, el bot busca en YouTube y pone el primer resultado.
+- Con enlaces de canción de Spotify (`open.spotify.com/track/…`), Apple Music o Deezer, el bot consulta el título y el artista y reproduce el primer resultado de YouTube. Puede ser otra versión.
+- Los controles requieren estar en el mismo canal de voz que el bot. `/queue` y `/nowplaying` los puede usar cualquiera.
+- Cada servidor admite 100 canciones en la cola. La cola se guarda en memoria y se pierde al reiniciar o al destruir la conexión.
+- `/seek`, `/replay` y `/volume` vuelven a abrir el audio en la nueva posición: tardan un par de segundos.
 
 ### Call infinita
 
 Después de `/join` o `/play`, el bot se queda aunque el canal esté vacío, intenta reconectarse si se cae la conexión y vuelve a entrar al canal al reiniciarse. Solo sale con `/leave`. Si alguien lo mueve a otro canal, se queda en el nuevo.
 
 El canal se guarda en `data/voice-state.json`. En hosts sin disco persistente (Render gratis) ese archivo se borra en cada deploy, así que pon el ID del canal en `VOICE_CHANNEL_ID` para que entre siempre al arrancar.
-
-Todas las respuestas son mensajes **ephemeral** con **Components V2**: solo los ve el usuario que ejecutó el comando.
 
 ## Requisitos
 
@@ -69,15 +83,17 @@ También puedes registrarlos sin arrancar el bot con `npm run deploy`. Ejecuta `
 
 ```
 src/
-  index.js     # Cliente de Discord y manejo de interacciones
-  commands.js  # Comandos slash y controles de música
-  music.js     # Cola y reproductor por conexión de voz
-  sources.js   # Enlaces, metadatos y conversión de audio a Opus
-  voice.js     # Conexión de voz persistente y reconexión
-  store.js     # Canal guardado por servidor (data/voice-state.json)
-  ui.js        # Mensajes ephemeral con Components V2
-  deploy.js    # Registro de comandos slash
-  config.js    # Lectura y validación del .env
+  index.js           # Cliente de Discord, comandos y botones
+  commands.js        # /join, /leave y registro de todos los comandos
+  music-commands.js  # Comandos de música, botones y avisos de "reproduciendo ahora"
+  music-ui.js        # Paneles Components V2 de música (canción, cola, botones)
+  music.js           # Cola y reproductor por conexión de voz
+  sources.js         # Enlaces, búsqueda, listas, metadatos y audio Opus
+  voice.js           # Conexión de voz persistente y reconexión
+  store.js           # Canal guardado por servidor (data/voice-state.json)
+  ui.js              # Mensajes Components V2 (públicos o privados)
+  deploy.js          # Registro de comandos slash
+  config.js          # Lectura y validación del .env
 ```
 
 ## Desplegar en Render

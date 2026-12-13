@@ -109,6 +109,142 @@ export async function resolveSource(track, signal) {
   return 'ytsearch1:' + artist + ' ' + title + ' audio';
 }
 
+const python = process.platform === 'win32' ? 'python' : 'python3';
+export const MAX_PLAYLIST = 50;
+// YouTube stream URLs expire after ~6 h; past this age, extract the track again.
+const INFO_TTL = 2 * 60 * 60 * 1000;
+
+/** What /play accepts: a supported link, a YouTube playlist, or plain text to search on YouTube. */
+export function parseQuery(input) {
+  const text = input.trim();
+  if (!text) return null;
+  if (!/^<?https?:\/\//i.test(text)) return { provider: 'YouTube', search: text.slice(0, 200) };
+  return parsePlaylist(text) ?? parseLink(text);
+}
+
+function parsePlaylist(input) {
+  let url;
+  try {
+    url = new URL(input.replace(/^<(.+)>$/, '$1'));
+  } catch {
+    return null;
+  }
+  const host = url.hostname.replace(/^www\./, '');
+  const list = url.searchParams.get('list') ?? '';
+  if (url.protocol !== 'https:' || url.port || url.username || url.password) return null;
+  if (!['youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(host)) return null;
+  if (url.pathname !== '/playlist' || !/^[\w-]{10,64}$/.test(list)) return null;
+  return {
+    provider: host === 'music.youtube.com' ? 'YouTube Music' : 'YouTube',
+    playlist: 'https://www.youtube.com/playlist?list=' + list,
+  };
+}
+
+const isYoutube = source => /^ytsearch|^https:\/\/www\.youtube\.com\//.test(source);
+const httpsOrNull = url => (typeof url === 'string' && url.startsWith('https://') ? url : null);
+const firstError = text => text.match(/ERROR: (?:\[[^\]]+\] )?(.+)/)?.[1]?.slice(0, 300) ?? '';
+
+const childEnv = { ...process.env, PYTHONPATH: pythonPath, PYTHONUTF8: '1' };
+for (const secret of ['DISCORD_TOKEN', 'CLIENT_SECRET', 'YOUTUBE_COOKIES_BASE64']) delete childEnv[secret];
+
+/** Common yt-dlp arguments. Cookies go to a private copy: yt-dlp rewrites the jar. */
+function ytdlpArgs(source, directory) {
+  const args = [
+    '-m', 'yt_dlp', '--ignore-config', '--no-plugin-dirs', '--no-cache-dir',
+    '--js-runtimes', 'node:' + process.execPath, '--use-extractors', 'default,-generic',
+    '--no-progress', '--quiet', '--no-warnings',
+    '--socket-timeout', '12', '--retries', '2', '--extractor-retries', '1',
+  ];
+  if (youtubeCookies && isYoutube(source)) {
+    const cookieFile = join(directory, 'cookies.txt');
+    writeFileSync(cookieFile, youtubeCookies, { mode: 0o600 });
+    args.push('--cookies', cookieFile);
+  }
+  return args;
+}
+
+const removeDirectory = directory => rm(directory, { recursive: true, force: true, maxRetries: 3 })
+  .catch(error => console.warn('No pude limpiar la carpeta temporal:', error.code));
+
+/** Runs yt-dlp and parses its JSON output (metadata only, nothing is downloaded). */
+async function ytdlpJson(args, source, signal) {
+  const directory = mkdtempSync(join(tmpdir(), 'botuseful-'));
+  const abort = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  try {
+    const child = spawn(python, [...ytdlpArgs(source, directory), ...args, '--', source], {
+      cwd: directory, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv,
+    });
+    const kill = () => child.kill();
+    abort.addEventListener('abort', kill, { once: true });
+    const output = [];
+    let reason = '';
+    child.stdout.on('data', chunk => output.push(chunk));
+    child.stderr.on('data', chunk => { reason ||= firstError(String(chunk)); });
+    const code = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    abort.removeEventListener('abort', kill);
+    if (abort.aborted) throw new Error(signal.aborted ? 'Cancelado' : 'YouTube tardó demasiado en responder');
+    if (code !== 0) throw new Error(reason || `yt-dlp terminó con código ${code}`);
+    return JSON.parse(Buffer.concat(output).toString('utf8'));
+  } finally {
+    await removeDirectory(directory);
+  }
+}
+
+/** Keeps only what --load-info-json needs to download the chosen format (~8 KB instead of ~90 KB). */
+function trimInfo(info) {
+  const formats = (info.formats ?? []).filter(format => format.format_id === info.format_id);
+  if (!formats.length) return null;
+  const copy = { ...info, formats };
+  for (const key of ['thumbnails', 'subtitles', 'automatic_captions', 'heatmap',
+    'requested_subtitles', 'requested_formats', 'description']) delete copy[key];
+  return JSON.stringify(copy);
+}
+
+function toTrack(info, provider, full) {
+  const url = httpsOrNull(info.webpage_url) ?? httpsOrNull(info.url)
+    ?? (info.id && /^[\w-]{11}$/.test(info.id) ? 'https://www.youtube.com/watch?v=' + info.id : null);
+  const youtubeId = url?.startsWith('https://www.youtube.com/') ? info.id : null;
+  return {
+    provider,
+    title: info.track ?? info.title ?? 'Sin título',
+    author: info.artist ?? info.creator ?? info.uploader ?? info.channel ?? null,
+    duration: Number.isFinite(info.duration) ? Math.round(info.duration) : null,
+    live: Boolean(info.is_live),
+    thumbnail: youtubeId ? `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg`
+      : httpsOrNull(info.thumbnail) ?? httpsOrNull(info.thumbnails?.at(-1)?.url),
+    url,
+    info: full ? trimInfo(info) : null,
+    infoAt: full ? Date.now() : 0,
+  };
+}
+
+/**
+ * Looks up title, author, duration and thumbnail before queueing.
+ * @returns {Promise<{ tracks: object[], playlist?: { title: string, url: string } }>}
+ */
+export async function fetchTracks(query, signal = new AbortController().signal) {
+  if (query.playlist) {
+    const info = await ytdlpJson(
+      ['-J', '--flat-playlist', '--playlist-end', String(MAX_PLAYLIST)], query.playlist, signal);
+    const tracks = (info.entries ?? [])
+      .filter(entry => entry?.id && entry.title && !/^\[(Private|Deleted) video\]$/.test(entry.title))
+      .map(entry => toTrack(entry, query.provider, false))
+      .filter(track => track.url);
+    if (!tracks.length) throw new Error('La lista está vacía o es privada');
+    return { tracks, playlist: { title: info.title ?? 'Lista de reproducción', url: query.playlist } };
+  }
+  const source = query.search ? 'ytsearch1:' + query.search : await resolveSource(query, signal);
+  let info = await ytdlpJson(['-J', '--no-playlist', '-f', 'bestaudio/best'], source, signal);
+  if (info._type === 'playlist') info = info.entries?.[0];
+  if (!info) throw new Error('No encontré resultados para esa búsqueda');
+  const track = toTrack(info, query.provider, true);
+  if (!track.url) throw new Error('No encontré un enlace reproducible');
+  return { tracks: [track] };
+}
+
 /** Resolves once the stream has real audio bytes; rejects if it ends empty. */
 function waitForAudio(stream, signal, reason) {
   return new Promise((resolve, reject) => {
@@ -133,11 +269,12 @@ function waitForAudio(stream, signal, reason) {
   });
 }
 
-// FFmpeg reads bytes from a pipe and never receives the user's URL.
-export async function createTrackResource(track, signal) {
-  const source = await resolveSource(track, signal);
+/**
+ * Streams a track: yt-dlp downloads it and FFmpeg encodes Opus from a pipe
+ * (FFmpeg never receives the URL). `seek` is in ms, `volume` in percent.
+ */
+export async function createTrackResource(track, signal, { seek = 0, volume = 100 } = {}) {
   signal.throwIfAborted();
-  const python = process.platform === 'win32' ? 'python' : 'python3';
   const children = [];
   const cleanup = () => {
     for (const child of children) {
@@ -146,17 +283,8 @@ export async function createTrackResource(track, signal) {
   };
   signal.addEventListener('abort', cleanup, { once: true });
   let reason = '';
-  const env = { ...process.env, PYTHONPATH: pythonPath, PYTHONUTF8: '1' };
-  delete env.DISCORD_TOKEN;
-  delete env.CLIENT_SECRET;
-  delete env.YOUTUBE_COOKIES_BASE64;
   function run(binary, args, stdin, cwd) {
-    const child = spawn(binary, args, {
-      cwd,
-      windowsHide: true,
-      stdio: [stdin, 'pipe', 'pipe'],
-      env,
-    });
+    const child = spawn(binary, args, { cwd, windowsHide: true, stdio: [stdin, 'pipe', 'pipe'], env: childEnv });
     children.push(child);
     child.on('error', error => {
       console.error('Error al iniciar audio:', error.code);
@@ -167,32 +295,30 @@ export async function createTrackResource(track, signal) {
       if (signal.aborted || !text) return;
       console.warn(track.provider, text.slice(0, 300));
       // Keep yt-dlp's first error so /play can say why nothing played.
-      reason ||= text.match(/ERROR: (?:\[[^\]]+\] )?(.+)/)?.[1]?.slice(0, 300) ?? '';
+      reason ||= firstError(text);
     });
     return child;
   }
   // yt-dlp can stage HLS fragments even when streaming to stdout.
   const directory = mkdtempSync(join(tmpdir(), 'botuseful-'));
-  const removeFragments = () => rm(directory, { recursive: true, force: true, maxRetries: 3 })
-    .catch(error => console.warn('No pude limpiar los fragmentos:', error.code));
   try {
-    const cookieArgs = [];
-    if (youtubeCookies && /^ytsearch|^https:\/\/www\.youtube\.com\//.test(source)) {
-      // A private copy: yt-dlp rewrites the jar, and Render secret files are read-only.
-      const cookieFile = join(directory, 'cookies.txt');
-      writeFileSync(cookieFile, youtubeCookies, { mode: 0o600 });
-      cookieArgs.push('--cookies', cookieFile);
+    // Reuse the metadata lookup when it is recent: no second request to YouTube.
+    let input = ['--', track.url];
+    if (track.info && Date.now() - track.infoAt < INFO_TTL) {
+      const infoFile = join(directory, 'info.json');
+      writeFileSync(infoFile, track.info);
+      input = ['--load-info-json', infoFile];
     }
     const media = run(python, [
-      '-m', 'yt_dlp', '--ignore-config', '--no-plugin-dirs', '--no-cache-dir', ...cookieArgs,
-      '--js-runtimes', 'node:' + process.execPath, '--no-playlist', '--playlist-end', '1',
-      '--use-extractors', 'default,-generic', '--no-progress', '--quiet', '--no-warnings',
-      '--socket-timeout', '12', '--retries', '2', '--extractor-retries', '1',
-      '--downloader', 'native', '--fixup', 'never', '-f', 'bestaudio/best', '-o', '-', '--', source,
+      ...ytdlpArgs(track.url, directory), '--no-playlist', '--playlist-end', '1',
+      '--downloader', 'native', '--fixup', 'never', '-f', 'bestaudio/best', '-o', '-', ...input,
     ], 'ignore', directory);
-    media.once('close', removeFragments);
+    media.once('close', () => removeDirectory(directory));
+    const filters = [];
+    if (seek > 0) filters.push('-ss', (seek / 1000).toFixed(3));
+    if (volume !== 100) filters.push('-af', `volume=${(volume / 100).toFixed(2)}`);
     const encoder = run(ffmpeg.path, [
-      '-loglevel', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0',
+      '-loglevel', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0', ...filters,
       '-vn', '-ac', '2', '-ar', '48000', '-c:a', 'libopus', '-b:a', '96k',
       '-frame_duration', '20', '-f', 'ogg', 'pipe:1',
     ], 'pipe');
@@ -203,7 +329,7 @@ export async function createTrackResource(track, signal) {
     await waitForAudio(encoder.stdout, signal, () => reason);
     return createAudioResource(encoder.stdout, { inputType: StreamType.OggOpus });
   } catch (error) {
-    if (!children.length) await removeFragments();
+    if (!children.length) await removeDirectory(directory);
     cleanup();
     throw error;
   }
