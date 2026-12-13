@@ -3,7 +3,7 @@ import { REST, Routes } from 'discord.js';
 import { config } from './config.js';
 import { commands } from './commands.js';
 
-/** Registers /join and /leave (in GUILD_ID if set, otherwise globally). */
+/** Registers slash commands in GUILD_ID if set, otherwise globally. */
 export async function deployCommands() {
   const rest = new REST().setToken(config.token);
   const body = [...commands.values()].map((command) => command.data.toJSON());

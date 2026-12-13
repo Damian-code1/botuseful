@@ -28,7 +28,7 @@ function watch(connection, client) {
         entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
       ]);
     } catch {
-      connection.destroy();
+      if (connection.state.status === VoiceConnectionStatus.Disconnected) connection.destroy();
     }
   });
 
@@ -67,7 +67,7 @@ async function open(channel) {
 export async function joinChannel(channel) {
   store.set(channel.guild.id, channel.id);
   try {
-    await open(channel);
+    return await open(channel);
   } catch (error) {
     // A failed /join should not keep retrying in the background.
     store.delete(channel.guild.id);

@@ -1,15 +1,27 @@
 # botuseful
 
-Bot de Discord con solo dos comandos slash:
+Entra a un canal de voz de Discord y usa `/play link:https://youtu.be/aqz-KE-bpKQ`. Si hay música sonando, el bot añade el tema a la cola del servidor. No necesitas usar `/join` primero.
 
 | Comando | Qué hace |
 | --- | --- |
+| `/play link:<URL>` | Reproduce un tema o lo añade al final de la cola. |
+| `/pause` y `/resume` | Pausan y reanudan la música. |
+| `/skip` | Salta el tema actual, incluso durante la carga. |
+| `/stop` | Detiene la música y vacía la cola sin salir del canal. |
 | `/join channel:<canal de voz>` | El bot entra a ese canal de voz (o se mueve a él). |
-| `/leave channel:<canal de voz>` | El bot sale de ese canal de voz. |
+| `/leave channel:<canal de voz>` | Vacía la cola y desconecta al bot. |
+
+### Enlaces y cola
+
+- Usa enlaces HTTPS públicos individuales de YouTube, YouTube Music, SoundCloud, Bandcamp, Vimeo, Mixcloud, Dailymotion, TikTok o Twitch. La disponibilidad depende del sitio y del servidor donde se ejecuta el bot.
+- Con enlaces de canción de Spotify (`open.spotify.com/track/…`), Apple Music o Deezer, el bot consulta el título y el artista y reproduce el primer resultado de YouTube. Puede ser otra versión. Para elegir una grabación concreta, usa su enlace de YouTube.
+- No se cargan listas completas, archivos privados ni contenido que requiera iniciar sesión. Si falla un tema, la cola avanza al siguiente.
+- Usa un canal de voz normal. Los controles de música requieren estar en el mismo canal que el bot. Si está en otro, puedes moverlo con `/join`.
+- Cada servidor admite 30 temas en espera. La cola se guarda en memoria y se pierde al reiniciar o destruir la conexión.
 
 ### Call infinita
 
-Después de `/join`, el bot **no se va nunca por su cuenta**: se queda aunque el canal esté vacío, se reconecta si se cae la conexión o si alguien lo desconecta, y vuelve a entrar al canal al reiniciarse. Solo sale con `/leave`. Si alguien lo mueve a otro canal, se queda en el nuevo.
+Después de `/join` o `/play`, el bot se queda aunque el canal esté vacío, intenta reconectarse si se cae la conexión y vuelve a entrar al canal al reiniciarse. Solo sale con `/leave`. Si alguien lo mueve a otro canal, se queda en el nuevo.
 
 El canal se guarda en `data/voice-state.json`. En hosts sin disco persistente (Render gratis) ese archivo se borra en cada deploy, así que pon el ID del canal en `VOICE_CHANNEL_ID` para que entre siempre al arrancar.
 
@@ -18,14 +30,17 @@ Todas las respuestas son mensajes **ephemeral** con **Components V2**: solo los 
 ## Requisitos
 
 - Node.js 22.12 o superior
+- Python 3.10 o superior con pip para yt-dlp. FFmpeg se instala con npm.
 - Una aplicación con bot en el [Discord Developer Portal](https://discord.com/developers/applications)
 
 ## Configuración
 
 1. Instala las dependencias:
    ```bash
-   npm install
+   npm ci
+   npm run music:setup
    ```
+   Si Python solo está disponible como `python3`, ejecuta `python3 -m pip install --target .python -r requirements.txt` en lugar de `npm run music:setup`.
 2. Copia `.env.example` como `.env` y rellena los valores:
    ```env
    DISCORD_TOKEN=   # Bot -> Reset Token
@@ -35,9 +50,9 @@ Todas las respuestas son mensajes **ephemeral** con **Components V2**: solo los 
    VOICE_CHANNEL_ID= # Opcional: canal de voz al que entra siempre al arrancar
    ```
    El archivo `.env` está en `.gitignore`, así que nunca se sube al repositorio.
-3. Invita el bot a tu servidor con los scopes `bot` y `applications.commands` y los permisos **Ver canal** y **Conectar**:
+3. Invita el bot a tu servidor con los scopes `bot` y `applications.commands` y los permisos **Ver canal**, **Conectar** y **Hablar**. Si ya está invitado, comprueba esos permisos en el canal.
    ```
-   https://discord.com/oauth2/authorize?client_id=TU_CLIENT_ID&scope=bot+applications.commands&permissions=1049600
+   https://discord.com/oauth2/authorize?client_id=TU_CLIENT_ID&scope=bot+applications.commands&permissions=3146752
    ```
 
 ## Uso
@@ -46,16 +61,18 @@ Todas las respuestas son mensajes **ephemeral** con **Components V2**: solo los 
 npm start
 ```
 
-Al arrancar, el bot registra `/join` y `/leave` automáticamente. Si `GUILD_ID` está vacío se registran globalmente (pueden tardar un poco en aparecer); con `GUILD_ID` aparecen al instante en ese servidor.
+Al arrancar, el bot registra los siete comandos automáticamente. Si `GUILD_ID` está vacío se registran globalmente. Con `GUILD_ID` se registran en ese servidor.
 
-También puedes registrarlos sin arrancar el bot con `npm run deploy`.
+También puedes registrarlos sin arrancar el bot con `npm run deploy`. Ejecuta `npm test` para probar los comandos, los enlaces y la cola sin conectarte a Discord.
 
 ## Estructura
 
 ```
 src/
   index.js     # Cliente de Discord y manejo de interacciones
-  commands.js  # /join y /leave
+  commands.js  # Comandos slash y controles de música
+  music.js     # Cola y reproductor por conexión de voz
+  sources.js   # Enlaces, metadatos y conversión de audio a Opus
   voice.js     # Conexión de voz persistente y reconexión
   store.js     # Canal guardado por servidor (data/voice-state.json)
   ui.js        # Mensajes ephemeral con Components V2
@@ -65,7 +82,7 @@ src/
 
 ## Desplegar en Render
 
-1. En Render: **New -> Blueprint** y elige este repositorio (usa `render.yaml`), o crea un **Web Service** con build `npm ci` y start `npm start`.
+1. Elige **New -> Blueprint** y este repositorio para usar `render.yaml`. Para un Web Service existente, usa `npm ci` o `npm install` y el inicio `npm start`. En Render, el script `postinstall` instala y comprueba yt-dlp.
 2. En **Environment**, añade `DISCORD_TOKEN`, `CLIENT_ID`, `CLIENT_SECRET` y (opcionales) `GUILD_ID` y `VOICE_CHANNEL_ID`. El `.env` no se sube al repositorio.
 3. El bot abre un health check HTTP en `$PORT` (responde `ok` cuando está conectado a Discord), que Render necesita para los Web Services.
 
