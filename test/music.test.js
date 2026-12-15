@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { commands } from '../src/commands.js';
 import { CookieJar } from '../src/cookies.js';
 import { explainFailure } from '../src/music-commands.js';
-import { parseLink, parseQuery, resolveSource } from '../src/sources.js';
+import { audioCodec, parseLink, parseQuery, resolveSource } from '../src/sources.js';
 import { MusicQueue } from '../src/music.js';
 import { addedMessage, formatTime, nowPlayingMessage, parseTime, queueMessage, trackLink } from '../src/music-ui.js';
 
@@ -114,7 +114,8 @@ function setup() {
     signals.push(signal);
     if (item.title === 'loading') await setImmediate();
     if (item.title === 'broken') throw new Error('no audio');
-    return { title: item.title };
+    // By default a song plays to its end; `cutAt` simulates a dropped download.
+    return { title: item.title, playbackDuration: item.cutAt ?? item.duration * 1000 };
   }, player);
   return { queue, player, connection, signals };
 }
@@ -228,6 +229,30 @@ test('restart swaps the stream at a new position without advancing', async () =>
   assert.equal(queue.current.seek, 30_000);
   assert.ok(signals[0].aborted, 'old stream is closed');
   assert.deepEqual(titles(queue), ['b']);
+});
+
+test('a song cut off midway resumes where it stopped, with a limit', async () => {
+  const { queue, player } = setup();
+  queue.enqueue([track('cut', { duration: 200, cutAt: 40_000 }), track('b')], 'u');
+  await setImmediate();
+  const item = queue.current;
+  for (const position of [40_000, 80_000, 120_000]) {
+    player.end();
+    await setImmediate();
+    assert.equal(queue.current, item);
+    assert.equal(item.seek, position);
+  }
+  player.end();
+  await setImmediate();
+  assert.equal(queue.current.track.title, 'b');
+});
+
+test('copies YouTube Opus, re-encodes everything else', () => {
+  const opus = { url: 'https://www.youtube.com/watch?v=x', info: '{"acodec":"opus"}' };
+  assert.deepEqual(audioCodec(opus, 100), ['-c:a', 'copy']);
+  assert.ok(audioCodec(opus, 50).includes('libopus'));
+  assert.ok(audioCodec({ ...opus, info: '{"acodec":"mp4a.40.2"}' }, 100).includes('libopus'));
+  assert.ok(audioCodec({ ...opus, url: 'https://soundcloud.com/a/b' }, 100).includes('libopus'));
 });
 
 // --- Panels -------------------------------------------------------------------------------

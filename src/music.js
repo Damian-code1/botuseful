@@ -5,6 +5,9 @@ import { createTrackResource } from './sources.js';
 export const MAX_QUEUE = 100;
 const HISTORY_SIZE = 20;
 const LOAD_TIMEOUT = 60_000;
+// A song that stops this long before its end was cut off, not finished.
+const CUT_MARGIN = 10_000;
+const MAX_RESUMES = 3;
 
 const queues = new WeakMap();
 
@@ -54,7 +57,7 @@ export class MusicQueue extends EventEmitter {
     player.on(AudioPlayerStatus.Idle, (oldState) => {
       // Only the resource of the current item ending means "the song finished".
       if (this.current && oldState.resource && oldState.resource === this.current.resource) {
-        this.advance('ended');
+        this.finishOrResume();
       }
     });
     player.on('error', error => {
@@ -116,6 +119,28 @@ export class MusicQueue extends EventEmitter {
     } catch (error) {
       if (this.current !== item || controller.signal.aborted) return;
       console.error('No se pudo cargar el tema:', error.message);
+      item.error = error.message;
+      this.advance('failed');
+    }
+  }
+
+  /** The audio ran out: the song finished, or the download was cut and continues from there. */
+  async finishOrResume() {
+    const item = this.current;
+    const { duration, live } = item.track;
+    const position = this.elapsed;
+    item.resumes ??= 0;
+    if (live || !duration || position >= duration * 1000 - CUT_MARGIN || item.resumes >= MAX_RESUMES) {
+      this.advance('ended');
+      return;
+    }
+    item.resumes++;
+    console.warn(`"${item.track.title}" se cortó en ${Math.round(position / 1000)}s de ${duration}s; la retomo.`);
+    item.track.info = null; // Look up a new stream URL.
+    try {
+      await this.restart(position);
+    } catch (error) {
+      if (this.current !== item) return;
       item.error = error.message;
       this.advance('failed');
     }

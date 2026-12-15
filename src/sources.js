@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import ffmpeg from '@ffmpeg-installer/ffmpeg';
 import { createAudioResource, StreamType } from '@discordjs/voice';
@@ -90,6 +91,8 @@ const python = process.platform === 'win32' ? 'python' : 'python3';
 export const MAX_PLAYLIST = 50;
 // YouTube stream URLs expire after ~6 h; past this age, extract the track again.
 const INFO_TTL = 2 * 60 * 60 * 1000;
+// Room for over an hour of audio, so a song downloads at full speed instead of at playback speed.
+const DOWNLOAD_BUFFER = 64 * 1024 * 1024;
 
 /** What /play accepts: a supported link, a YouTube playlist, or plain text to search on YouTube. */
 export function parseQuery(input) {
@@ -248,12 +251,26 @@ function waitForAudio(stream, signal, reason) {
   });
 }
 
+/** FFmpeg output options. YouTube's Opus is already what Discord plays: copying it saves most CPU. */
+export function audioCodec(track, volume) {
+  const codec = track.info ? JSON.parse(track.info).acodec : null;
+  if (codec === 'opus' && volume === 100 && isYoutube(track.url)) return ['-c:a', 'copy'];
+  return ['-ac', '2', '-ar', '48000', '-c:a', 'libopus', '-b:a', '96k', '-frame_duration', '20'];
+}
+
 /**
  * Streams a track: yt-dlp downloads it and FFmpeg encodes Opus from a pipe
  * (FFmpeg never receives the URL). `seek` is in ms, `volume` in percent.
  */
 export async function createTrackResource(track, signal, { seek = 0, volume = 100 } = {}) {
   signal.throwIfAborted();
+  // Playlist entries have no stream data yet, and old stream URLs expire.
+  if (!track.info || Date.now() - track.infoAt >= INFO_TTL) {
+    const { tracks: [updated] } = await fetchTracks({ provider: track.provider, url: track.url }, signal);
+    track.info = updated.info;
+    track.infoAt = updated.infoAt;
+    signal.throwIfAborted();
+  }
   const children = [];
   const cleanup = () => {
     for (const child of children) {
@@ -281,9 +298,9 @@ export async function createTrackResource(track, signal, { seek = 0, volume = 10
   // yt-dlp can stage HLS fragments even when streaming to stdout.
   const directory = mkdtempSync(join(tmpdir(), 'botuseful-'));
   try {
-    // Reuse the metadata lookup when it is recent: no second request to YouTube.
+    // Reuse the metadata lookup: no second request to YouTube.
     let input = ['--', track.url];
-    if (track.info && Date.now() - track.infoAt < INFO_TTL) {
+    if (track.info) {
       const infoFile = join(directory, 'info.json');
       writeFileSync(infoFile, track.info);
       input = ['--load-info-json', infoFile];
@@ -298,12 +315,12 @@ export async function createTrackResource(track, signal, { seek = 0, volume = 10
     if (volume !== 100) filters.push('-af', `volume=${(volume / 100).toFixed(2)}`);
     const encoder = run(ffmpeg.path, [
       '-loglevel', 'error', '-protocol_whitelist', 'pipe', '-i', 'pipe:0', ...filters,
-      '-vn', '-ac', '2', '-ar', '48000', '-c:a', 'libopus', '-b:a', '96k',
-      '-frame_duration', '20', '-f', 'ogg', 'pipe:1',
+      '-vn', ...audioCodec(track, volume), '-f', 'ogg', 'pipe:1',
     ], 'pipe');
     encoder.stdin.on('error', cleanup);
     media.stdout.on('error', cleanup);
-    media.stdout.pipe(encoder.stdin);
+    // Without this buffer the connection to YouTube idles for the whole song and may be dropped.
+    media.stdout.pipe(new PassThrough({ highWaterMark: DOWNLOAD_BUFFER })).pipe(encoder.stdin);
     // An empty stream still emits 'readable' at its end, which the player treats as Playing.
     await waitForAudio(encoder.stdout, signal, () => reason);
     return createAudioResource(encoder.stdout, { inputType: StreamType.OggOpus });
