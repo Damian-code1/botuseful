@@ -1,38 +1,15 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ffmpeg from '@ffmpeg-installer/ffmpeg';
 import { createAudioResource, StreamType } from '@discordjs/voice';
+import { youtubeCookies } from './cookies.js';
 
 const pythonPath = fileURLToPath(new URL('../.python', import.meta.url));
 
-// YouTube blocks most cloud IPs ("Sign in to confirm you're not a bot") unless yt-dlp sends
-// an account's cookies (Netscape cookies.txt). Sources, in order: YOUTUBE_COOKIES_FILE,
-// a Render Secret File named youtube-cookies.txt, or YOUTUBE_COOKIES_BASE64.
-function loadYoutubeCookies() {
-  try {
-    const file = [process.env.YOUTUBE_COOKIES_FILE?.trim(), '/etc/secrets/youtube-cookies.txt']
-      .find(path => path && existsSync(path));
-    const base64 = process.env.YOUTUBE_COOKIES_BASE64?.trim();
-    const text = file ? readFileSync(file, 'utf8')
-      : base64 ? Buffer.from(base64, 'base64').toString('utf8') : null;
-    if (!text) return null;
-    if (!/^# (Netscape )?HTTP Cookie File/m.test(text)) {
-      console.warn('Las cookies de YouTube no están en formato Netscape (cookies.txt); se ignoran.');
-      return null;
-    }
-    console.log(`Cookies de YouTube cargadas desde ${file ?? 'YOUTUBE_COOKIES_BASE64'}.`);
-    return text;
-  } catch (error) {
-    console.warn('No pude leer las cookies de YouTube:', error.message);
-    return null;
-  }
-}
-
-const youtubeCookies = loadYoutubeCookies();
 const providers = new Map([
   ['youtube.com', 'YouTube'], ['music.youtube.com', 'YouTube Music'],
   ['m.youtube.com', 'YouTube'], ['youtu.be', 'YouTube'],
@@ -147,19 +124,16 @@ const firstError = text => text.match(/ERROR: (?:\[[^\]]+\] )?(.+)/)?.[1]?.slice
 const childEnv = { ...process.env, PYTHONPATH: pythonPath, PYTHONUTF8: '1' };
 for (const secret of ['DISCORD_TOKEN', 'CLIENT_SECRET', 'YOUTUBE_COOKIES_BASE64']) delete childEnv[secret];
 
-/** Common yt-dlp arguments. Cookies go to a private copy: yt-dlp rewrites the jar. */
+/** Common yt-dlp arguments. Warnings stay on: they tell when the cookies expired. */
 function ytdlpArgs(source, directory) {
   const args = [
     '-m', 'yt_dlp', '--ignore-config', '--no-plugin-dirs', '--no-cache-dir',
     '--js-runtimes', 'node:' + process.execPath, '--use-extractors', 'default,-generic',
-    '--no-progress', '--quiet', '--no-warnings',
+    '--no-progress', '--quiet',
     '--socket-timeout', '12', '--retries', '2', '--extractor-retries', '1',
   ];
-  if (youtubeCookies && isYoutube(source)) {
-    const cookieFile = join(directory, 'cookies.txt');
-    writeFileSync(cookieFile, youtubeCookies, { mode: 0o600 });
-    args.push('--cookies', cookieFile);
-  }
+  // YouTube asks most cloud IPs to "confirm you're not a bot" unless an account is used.
+  if (isYoutube(source)) args.push(...youtubeCookies.argsFor(directory));
   return args;
 }
 
@@ -177,16 +151,21 @@ async function ytdlpJson(args, source, signal) {
     const kill = () => child.kill();
     abort.addEventListener('abort', kill, { once: true });
     const output = [];
-    let reason = '';
+    let stderr = '';
     child.stdout.on('data', chunk => output.push(chunk));
-    child.stderr.on('data', chunk => { reason ||= firstError(String(chunk)); });
+    child.stderr.on('data', chunk => { stderr += chunk; });
     const code = await new Promise((resolve, reject) => {
       child.once('error', reject);
       child.once('close', resolve);
     });
     abort.removeEventListener('abort', kill);
     if (abort.aborted) throw new Error(signal.aborted ? 'Cancelado' : 'YouTube tardó demasiado en responder');
-    if (code !== 0) throw new Error(reason || `yt-dlp terminó con código ${code}`);
+    if (stderr.trim()) console.warn('yt-dlp:', stderr.trim().slice(0, 600));
+    if (isYoutube(source)) {
+      if (code === 0) youtubeCookies.saveFrom(directory);
+      youtubeCookies.inspect(stderr);
+    }
+    if (code !== 0) throw new Error(firstError(stderr) || `yt-dlp terminó con código ${code}`);
     return JSON.parse(Buffer.concat(output).toString('utf8'));
   } finally {
     await removeDirectory(directory);

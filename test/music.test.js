@@ -2,7 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { commands } from '../src/commands.js';
+import { CookieJar } from '../src/cookies.js';
+import { explainFailure } from '../src/music-commands.js';
 import { parseLink, parseQuery, resolveSource } from '../src/sources.js';
 import { MusicQueue } from '../src/music.js';
 import { addedMessage, formatTime, nowPlayingMessage, parseTime, queueMessage, trackLink } from '../src/music-ui.js';
@@ -251,4 +256,44 @@ test('music panels build valid Components V2 payloads', async () => {
   assert.match(nowPlaying, /Artist/);
   assert.match(JSON.stringify(payloads[4].components.map(c => c.toJSON())), /Página 3\/3/);
   assert.equal(trackLink({ title: '[x]', url: 'https://a.b' }), '[\\(x\\)](https://a.b)'.replace(/\\/g, ''));
+});
+
+// --- YouTube cookies ----------------------------------------------------------------------
+
+test('cookies: keeps rotated ones, never a logged-out jar, and reports expiry', () => {
+  const line = (name, value) => `.youtube.com\tTRUE\t/\tTRUE\t0\t${name}\t${value}\n`;
+  const jarText = (token, login = true) => '# Netscape HTTP Cookie File\n' + line('SAPISID', 'a')
+    + line('__Secure-1PSIDTS', token) + (login ? line('LOGIN_INFO', 'b') : '');
+  const directory = mkdtempSync(join(tmpdir(), 'botuseful-test-'));
+  const file = join(directory, 'cookies.txt');
+  try {
+    assert.deepEqual(new CookieJar(null).argsFor(directory), []);
+    assert.equal(new CookieJar(null).status, 'missing');
+    assert.equal(new CookieJar(jarText('old', false)).status, 'logged-out');
+
+    const jar = new CookieJar(jarText('old'));
+    assert.deepEqual(jar.argsFor(directory), ['--cookies', file]);
+    writeFileSync(file, jarText('new'));
+    jar.saveFrom(directory);
+    jar.argsFor(directory);
+    assert.match(readFileSync(file, 'utf8'), /1PSIDTS\tnew/);
+
+    writeFileSync(file, jarText('bad', false));
+    jar.saveFrom(directory);
+    assert.match(jar.text, /1PSIDTS\tnew/);
+
+    jar.inspect('WARNING: something else');
+    assert.equal(jar.status, 'loaded');
+    jar.inspect('WARNING: [youtube] The provided YouTube account cookies are no longer valid. They have');
+    assert.equal(jar.status, 'expired');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the bot check error says what is wrong with the cookies', () => {
+  const error = "abc: Sign in to confirm you\u2019re not a bot. Use --cookies";
+  assert.match(explainFailure(error, 'missing'), /Secret File/);
+  assert.match(explainFailure(error, 'expired'), /caducaron/);
+  assert.match(explainFailure('Video unavailable', 'loaded'), /Video unavailable/);
 });

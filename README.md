@@ -88,6 +88,7 @@ src/
   music-commands.js  # Comandos de música, botones y avisos de "reproduciendo ahora"
   music-ui.js        # Paneles Components V2 de música (canción, cola, botones)
   music.js           # Cola y reproductor por conexión de voz
+  cookies.js         # Cookies de YouTube: carga, renovación y caducidad
   sources.js         # Enlaces, búsqueda, listas, metadatos y audio Opus
   voice.js           # Conexión de voz persistente y reconexión
   store.js           # Canal guardado por servidor (data/voice-state.json)
@@ -113,4 +114,6 @@ YouTube bloquea las IPs de la mayoría de servidores en la nube. Para que `/play
 3. Exporta las cookies de `youtube.com` con la extensión y **cierra la ventana de incógnito** sin cerrar sesión (si sigues navegando, YouTube rota las cookies y dejan de valer).
 4. En Render: **Environment → Secret Files → Add Secret File**, nombre `youtube-cookies.txt`, pega el contenido y guarda. Render lo monta en `/etc/secrets/youtube-cookies.txt`, y el bot lo usa solo.
 
-Alternativas: `YOUTUBE_COOKIES_FILE` (ruta a un cookies.txt) o `YOUTUBE_COOKIES_BASE64` (el archivo en base64). Al arrancar, el log dice `Cookies de YouTube cargadas desde ...` si las encontró. Las cookies caducan: si vuelve el error, repite el proceso.
+Alternativas: `YOUTUBE_COOKIES_FILE` (ruta a un cookies.txt) o `YOUTUBE_COOKIES_BASE64` (el archivo en base64). Al arrancar, el log dice `Cookies de YouTube cargadas desde ...` si las encontró. Mientras está encendido, el bot conserva en memoria las cookies que YouTube va renovando; al reiniciarse vuelve a las del Secret File.
+
+Si `/play` falla por este bloqueo, el mensaje dice la causa: faltan las cookies, no tienen sesión iniciada, caducaron (repite el proceso) o YouTube bloquea la IP a pesar de ellas.

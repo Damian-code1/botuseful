@@ -1,5 +1,6 @@
 import { ChannelType, InteractionContextType, SlashCommandBuilder } from 'discord.js';
 import { entersState, getVoiceConnection, VoiceConnectionStatus } from '@discordjs/voice';
+import { youtubeCookies } from './cookies.js';
 import { MAX_QUEUE, musicFor } from './music.js';
 import {
   addedMessage,
@@ -67,10 +68,18 @@ function refreshNowPlaying(queue) {
   }
 }
 
-function explainFailure(error) {
-  const hint = /not a bot|sign in|cookies/i.test(error ?? '')
-    ? 'YouTube está bloqueando la IP del servidor donde corre el bot.'
-    : 'El enlace puede estar restringido o no disponible. Prueba con otro.';
+const COOKIE_HINTS = {
+  missing: 'El bot no tiene cookies de YouTube: falta el Secret File `youtube-cookies.txt` en Render.',
+  'logged-out': 'Las cookies del bot no tienen una sesión de YouTube iniciada. Hay que exportarlas de nuevo con la cuenta abierta.',
+  expired: 'Las cookies de YouTube del bot caducaron. Hay que exportarlas de nuevo y actualizarlas en Render.',
+  loaded: 'YouTube rechazó la petición aunque el bot tiene cookies. Puede que ya no valgan o que esté bloqueando la IP del servidor.',
+};
+
+export function explainFailure(error, cookieStatus = youtubeCookies.status) {
+  if (/not a bot/i.test(error ?? '')) {
+    return `${COOKIE_HINTS[cookieStatus]}\n-# Mientras tanto, los enlaces de SoundCloud o Bandcamp no dependen de YouTube.`;
+  }
+  const hint = 'El enlace puede estar restringido o no disponible. Prueba con otro.';
   return error ? `${hint}\n-# ${error.replaceAll('`', "'")}` : hint;
 }
 
